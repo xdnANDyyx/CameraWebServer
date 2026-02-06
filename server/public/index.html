@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 摄像头实时监控</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+      min-height: 100vh;
+      color: #fff;
+    }
+
+    .header {
+      background: rgba(0, 0, 0, 0.3);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      backdrop-filter: blur(10px);
+    }
+
+    .header h1 {
+      font-size: 1.5rem;
+      font-weight: 600;
+    }
+
+    .status {
+      display: flex;
+      gap: 1rem;
+      font-size: 0.9rem;
+    }
+
+    .status-item {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ff4444;
+    }
+
+    .status-dot.connected {
+      background: #44ff44;
+      box-shadow: 0 0 10px #44ff44;
+    }
+
+    .container {
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      gap: 1rem;
+      padding: 1rem;
+      height: calc(100vh - 60px);
+    }
+
+    .sidebar {
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: 12px;
+      padding: 1rem;
+      backdrop-filter: blur(10px);
+      overflow-y: auto;
+    }
+
+    .sidebar h2 {
+      font-size: 1.1rem;
+      margin-bottom: 1rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+    }
+
+    .camera-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .camera-item {
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 8px;
+      padding: 0.75rem;
+      cursor: pointer;
+      transition: all 0.3s;
+      border: 2px solid transparent;
+    }
+
+    .camera-item:hover {
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    .camera-item.active {
+      border-color: #4CAF50;
+      background: rgba(76, 175, 80, 0.2);
+    }
+
+    .camera-item h3 {
+      font-size: 0.95rem;
+      margin-bottom: 0.25rem;
+    }
+
+    .camera-item p {
+      font-size: 0.8rem;
+      opacity: 0.7;
+    }
+
+    .video-container {
+      background: rgba(0, 0, 0, 0.5);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .video-wrapper {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    #videoCanvas {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 8px;
+    }
+
+    .placeholder {
+      text-align: center;
+      padding: 3rem;
+      opacity: 0.5;
+    }
+
+    .placeholder svg {
+      width: 80px;
+      height: 80px;
+      margin-bottom: 1rem;
+    }
+
+    .video-info {
+      background: rgba(0, 0, 0, 0.5);
+      padding: 0.75rem 1rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+    }
+
+    .video-info span {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .no-cameras {
+      text-align: center;
+      padding: 2rem 1rem;
+      opacity: 0.7;
+    }
+
+    @media (max-width: 768px) {
+      .container {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+      }
+
+      .sidebar {
+        max-height: 200px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>ESP32 摄像头监控</h1>
+    <div class="status">
+      <div class="status-item">
+        <div class="status-dot" id="connectionStatus"></div>
+        <span id="connectionText">连接中...</span>
+      </div>
+      <div class="status-item">
+        <span>FPS: <strong id="fpsCounter">0</strong></span>
+      </div>
+      <div class="status-item">
+        <span>延迟: <strong id="latencyDisplay">0</strong>ms</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="sidebar">
+      <h2>可用摄像头</h2>
+      <div class="camera-list" id="cameraList">
+        <div class="no-cameras">等待摄像头连接...</div>
+      </div>
+    </div>
+
+    <div class="video-container">
+      <div class="video-wrapper" id="videoWrapper">
+        <div class="placeholder" id="placeholder">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          <p>从左侧列表选择一个摄像头</p>
+        </div>
+        <canvas id="videoCanvas" style="display: none;"></canvas>
+      </div>
+      <div class="video-info" id="videoInfo" style="display: none;">
+        <span id="cameraInfo">未连接</span>
+        <span id="resolution"></span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // WebSocket连接
+    let ws;
+    let currentCamera = null;
+    let frameCount = 0;
+    let lastFrameTime = Date.now();
+
+    const canvas = document.getElementById('videoCanvas');
+    const ctx = canvas.getContext('2d');
+    const placeholder = document.getElementById('placeholder');
+    const connectionStatus = document.getElementById('connectionStatus');
+    const connectionText = document.getElementById('connectionText');
+    const cameraList = document.getElementById('cameraList');
+    const videoInfo = document.getElementById('videoInfo');
+    const cameraInfo = document.getElementById('cameraInfo');
+    const resolution = document.getElementById('resolution');
+    const fpsCounter = document.getElementById('fpsCounter');
+    const latencyDisplay = document.getElementById('latencyDisplay');
+
+    // 连接WebSocket
+    function connect() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        connectionStatus.classList.add('connected');
+        connectionText.textContent = '已连接';
+        console.log('WebSocket connected');
+      };
+
+      ws.onclose = () => {
+        connectionStatus.classList.remove('connected');
+        connectionText.textContent = '断开连接 - 3秒后重连...';
+        console.log('WebSocket disconnected, reconnecting in 3 seconds...');
+        setTimeout(connect, 3000);
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+      };
+
+      ws.onmessage = (event) => {
+        const data = event.data;
+
+        if (typeof data === 'string') {
+          // JSON消息
+          const message = JSON.parse(data);
+          handleJsonMessage(message);
+        } else {
+          // 二进制消息（视频帧）
+          handleBinaryFrame(data);
+        }
+      };
+    }
+
+    // 处理JSON消息
+    function handleJsonMessage(message) {
+      if (message.type === 'cameras') {
+        updateCameraList(message.data);
+      }
+    }
+
+    // 处理二进制帧
+    function handleBinaryFrame(data) {
+      const buffer = new Uint8Array(data);
+
+      // 查找分隔符（第一个0字节）
+      let separatorIndex = -1;
+      for (let i = 0; i < buffer.length; i++) {
+        if (buffer[i] === 0) {
+          separatorIndex = i;
+          break;
+        }
+      }
+
+      if (separatorIndex === -1) return;
+
+      // 解析头部
+      const header = JSON.parse(new TextDecoder().decode(buffer.slice(0, separatorIndex)));
+      const frameData = buffer.slice(separatorIndex + 1);
+
+      // 只显示当前订阅的摄像头
+      if (currentCamera && header.cameraId === currentCamera) {
+        displayFrame(frameData, header.timestamp);
+      }
+    }
+
+    // 显示帧
+    function displayFrame(frameData, timestamp) {
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        // 更新统计信息
+        frameCount++;
+        const now = Date.now();
+        const elapsed = now - lastFrameTime;
+
+        if (elapsed >= 1000) {
+          fpsCounter.textContent = frameCount;
+          frameCount = 0;
+          lastFrameTime = now;
+        }
+
+        // 计算延迟
+        const latency = now - parseInt(timestamp);
+        latencyDisplay.textContent = latency;
+      };
+      img.src = URL.createObjectURL(new Blob([frameData], { type: 'image/jpeg' }));
+    }
+
+    // 更新摄像头列表
+    function updateCameraList(cameras) {
+      cameraList.innerHTML = '';
+
+      if (cameras.length === 0) {
+        cameraList.innerHTML = '<div class="no-cameras">等待摄像头连接...</div>';
+        return;
+      }
+
+      cameras.forEach(camera => {
+        const item = document.createElement('div');
+        item.className = 'camera-item';
+        if (camera.id === currentCamera) {
+          item.classList.add('active');
+        }
+
+        item.innerHTML = `
+          <h3>摄像头 ${camera.id.substring(0, 8)}</h3>
+          <p>最后更新: ${new Date(camera.lastSeen).toLocaleTimeString()}</p>
+        `;
+
+        item.addEventListener('click', () => {
+          selectCamera(camera.id);
+        });
+
+        cameraList.appendChild(item);
+      });
+    }
+
+    // 选择摄像头
+    function selectCamera(cameraId) {
+      currentCamera = cameraId;
+
+      // 发送订阅消息
+      ws.send(JSON.stringify({
+        type: 'subscribe',
+        cameraId: cameraId
+      }));
+
+      // 更新UI
+      placeholder.style.display = 'none';
+      canvas.style.display = 'block';
+      videoInfo.style.display = 'flex';
+      cameraInfo.textContent = `摄像头 ${cameraId.substring(0, 8)}`;
+
+      // 更新列表选中状态
+      document.querySelectorAll('.camera-item').forEach(item => {
+        item.classList.remove('active');
+      });
+      event.currentTarget.classList.add('active');
+    }
+
+    // 启动连接
+    connect();
+
+    // 定期更新统计信息
+    setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        // 获取服务器状态
+        fetch('/api/status')
+          .then(res => res.json())
+          .then(data => {
+            // 可以在这里显示更多信息
+          })
+          .catch(err => console.error('Failed to fetch status:', err));
+      }
+    }, 5000);
+  </script>
+</body>
+</html>
